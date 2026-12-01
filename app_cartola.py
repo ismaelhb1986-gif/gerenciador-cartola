@@ -16,13 +16,15 @@ SENHA_ADMIN = st.secrets["cartola"]["senha_admin"]
 NOME_PLANILHA_GOOGLE = "Controle_Cartola_2026"
 NOME_ABA_DADOS = "Dados"
 NOME_ABA_CONFIG = "Config"
+NOME_ABA_EXTRAS = "Extras"
 TOTAL_RODADAS_TURNO = 19
 NOME_ABA_PERIODO = "Periodo"
 PERIODO_INICIO_PADRAO = 1
-PERIODO_FIM_PADRAO = 19
-RODADA_MAXIMA = 380
+PERIODO_FIM_PADRAO = 38
+RODADA_MAXIMA = 38
 
 COLUNAS_ESPERADAS = ["Data", "Rodada", "Time", "Valor", "Pago", "Motivo", "Posição"]
+COLUNAS_EXTRAS = ["Time", "Sim", "Nao"]
 
 # --- 2. SETUP VISUAL ---
 st.set_page_config(page_title="Gestão Cartola PRO", layout="wide", page_icon="⚽")
@@ -55,37 +57,38 @@ def verificar_senha():
         st.toast("⛔ Senha incorreta!", icon="❌")
 
 # --- 4. CONEXÃO GOOGLE SHEETS ---
+def _obter_cliente_gsheets():
+    scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
+    if "gcp_service_account" in st.secrets:
+        creds = ServiceAccountCredentials.from_json_keyfile_dict(dict(st.secrets["gcp_service_account"]), scope)
+    else:
+        creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
+    return gspread.authorize(creds)
+
 @st.cache_resource
 def conectar_gsheets():
-    scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
     try:
-        if "gcp_service_account" in st.secrets:
-            creds = ServiceAccountCredentials.from_json_keyfile_dict(dict(st.secrets["gcp_service_account"]), scope)
-        else:
-            creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
-        client = gspread.authorize(creds)
+        client = _obter_cliente_gsheets()
         return client.open(NOME_PLANILHA_GOOGLE).worksheet(NOME_ABA_DADOS)
     except: return None
 
 def conectar_planilha_config():
-    scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
     try:
-        if "gcp_service_account" in st.secrets:
-            creds = ServiceAccountCredentials.from_json_keyfile_dict(dict(st.secrets["gcp_service_account"]), scope)
-        else:
-            creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
-        client = gspread.authorize(creds)
-        return client.open(NOME_PLANILHA_GOOGLE).worksheet(NOME_ABA_CONFIG)
+        client = _obter_cliente_gsheets()
+        planilha = client.open(NOME_PLANILHA_GOOGLE)
+        try:
+            return planilha.worksheet(NOME_ABA_CONFIG)
+        except Exception:
+            ws = planilha.add_worksheet(title=NOME_ABA_CONFIG, rows=10, cols=5)
+            ws.update_acell("A1", "RefreshToken_Atualizado")
+            ws.update_acell("B1", "ValorExtra")
+            ws.update_acell("B2", 0.0)
+            return ws
     except: return None
 
 def conectar_planilha_periodo():
-    scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
     try:
-        if "gcp_service_account" in st.secrets:
-            creds = ServiceAccountCredentials.from_json_keyfile_dict(dict(st.secrets["gcp_service_account"]), scope)
-        else:
-            creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
-        client = gspread.authorize(creds)
+        client = _obter_cliente_gsheets()
         planilha = client.open(NOME_PLANILHA_GOOGLE)
         try:
             return planilha.worksheet(NOME_ABA_PERIODO)
@@ -95,6 +98,18 @@ def conectar_planilha_periodo():
             ws.update_acell("B1", "fim")
             ws.update_acell("A2", PERIODO_INICIO_PADRAO)
             ws.update_acell("B2", PERIODO_FIM_PADRAO)
+            return ws
+    except: return None
+
+def conectar_planilha_extras():
+    try:
+        client = _obter_cliente_gsheets()
+        planilha = client.open(NOME_PLANILHA_GOOGLE)
+        try:
+            return planilha.worksheet(NOME_ABA_EXTRAS)
+        except Exception:
+            ws = planilha.add_worksheet(title=NOME_ABA_EXTRAS, rows=200, cols=5)
+            ws.append_row(COLUNAS_EXTRAS)
             return ws
     except: return None
 
@@ -123,10 +138,78 @@ def salvar_periodo(inicio, fim):
             ws.update_acell("B1", "fim")
             ws.update_acell("A2", int(inicio))
             ws.update_acell("B2", int(fim))
-            carregar_periodo.clear()  # invalida o cache do periodo apos salvar
+            carregar_periodo.clear()
             return True
         except Exception as e:
             st.error(f"Erro ao salvar periodo na aba {NOME_ABA_PERIODO}: {e}")
+    return False
+
+@st.cache_data(ttl=300, show_spinner=False)
+def carregar_valor_extra():
+    """Le o Valor Extra salvo na aba Config (celula B2)."""
+    ws = conectar_planilha_config()
+    if ws:
+        try:
+            val = ws.acell("B2").value
+            if val not in (None, ""):
+                return float(str(val).strip().replace("R$", "").replace(",", "."))
+        except: pass
+    return 0.0
+
+def salvar_valor_extra(valor):
+    ws = conectar_planilha_config()
+    if ws:
+        try:
+            ws.update_acell("B1", "ValorExtra")
+            ws.update_acell("B2", float(valor))
+            carregar_valor_extra.clear()
+            return True
+        except Exception as e:
+            st.error(f"Erro ao salvar Valor Extra na aba {NOME_ABA_CONFIG}: {e}")
+    return False
+
+def _parse_bool(val):
+    return str(val).strip().upper() in ["TRUE", "VERDADEIRO", "SIM", "1"]
+
+@st.cache_data(ttl=300, show_spinner=False)
+def carregar_extras():
+    """Le as marcacoes Sim/Nao por time na aba Extras."""
+    ws = conectar_planilha_extras()
+    if not ws:
+        return pd.DataFrame(columns=COLUNAS_EXTRAS)
+    try:
+        data = ws.get_all_records()
+        if not data:
+            return pd.DataFrame(columns=COLUNAS_EXTRAS)
+        df = pd.DataFrame(data)
+        df.columns = [str(c).strip() for c in df.columns]
+        if "Não" in df.columns and "Nao" not in df.columns:
+            df.rename(columns={"Não": "Nao"}, inplace=True)
+        for col in COLUNAS_EXTRAS:
+            if col not in df.columns:
+                df[col] = False if col in ("Sim", "Nao") else ""
+        df = df[df["Time"].astype(str).str.strip() != ""]
+        df["Time"] = df["Time"].astype(str).str.strip()
+        df["Sim"] = df["Sim"].apply(_parse_bool)
+        df["Nao"] = df["Nao"].apply(_parse_bool)
+        # Garante exclusao mutua caso haja inconsistencia na planilha
+        df.loc[df["Sim"] & df["Nao"], "Nao"] = False
+        return df[COLUNAS_EXTRAS].drop_duplicates(subset=["Time"], keep="last").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame(columns=COLUNAS_EXTRAS)
+
+def salvar_extras(df_extras):
+    ws = conectar_planilha_extras()
+    if ws:
+        df_save = df_extras.reindex(columns=COLUNAS_EXTRAS).copy()
+        df_save["Time"] = df_save["Time"].astype(str).str.strip()
+        df_save["Sim"] = df_save["Sim"].apply(lambda x: "TRUE" if bool(x) else "FALSE")
+        df_save["Nao"] = df_save["Nao"].apply(lambda x: "TRUE" if bool(x) else "FALSE")
+        df_save = df_save.fillna("")
+        ws.clear()
+        ws.update([df_save.columns.values.tolist()] + df_save.values.tolist())
+        carregar_extras.clear()
+        return True
     return False
 
 def resetar_banco_dados():
@@ -134,7 +217,14 @@ def resetar_banco_dados():
     if sheet:
         sheet.clear()
         sheet.append_row(COLUNAS_ESPERADAS)
-        carregar_dados.clear()  # invalida o cache apos resetar
+        carregar_dados.clear()
+        ws_extras = conectar_planilha_extras()
+        if ws_extras:
+            try:
+                ws_extras.clear()
+                ws_extras.append_row(COLUNAS_EXTRAS)
+                carregar_extras.clear()
+            except: pass
         return True
     return False
 
@@ -186,7 +276,7 @@ def salvar_dados(df):
         df_save = df_save.fillna("")
         sheet.clear()
         sheet.update([df_save.columns.values.tolist()] + df_save.values.tolist())
-        carregar_dados.clear()  # invalida o cache para reler dados atualizados no proximo rerun
+        carregar_dados.clear()
 
 # --- 5. LÓGICA DE CÁLCULO E API ---
 def obter_refresh_token():
@@ -296,7 +386,6 @@ def calcular(df_ranking, df_hist, rod):
     return devs, imune, salvos, len(df_ranking), qtd
 
 # --- 6. INTERFACE ---
-# Título Híbrido com Status Integrado
 if st.session_state['admin_unlocked']:
     status_html = '<span style="font-size: 0.45em; color: #28a745; font-weight: normal; vertical-align: middle;">(Admin Ativo)</span>'
 else:
@@ -305,7 +394,9 @@ else:
 st.markdown(f'<h1 style="margin-bottom: 0;">⚽ Os Piá do Cartola {status_html}</h1>', unsafe_allow_html=True)
 
 rodada_inicio, rodada_fim = carregar_periodo()
+valor_extra = carregar_valor_extra()
 df_fin, status_msg = carregar_dados()
+df_extras = carregar_extras()
 
 tab_resumo, tab_pendencias, tab_admin = st.tabs(["📋 Resumo", "💰 Pendências", "⚙️ Painel Admin"])
 
@@ -325,39 +416,119 @@ with tab_resumo:
 
             cobrancas = df_fin[df_fin["Valor"] > 0]["Time"].value_counts().rename("Cobranças")
             disp = pd.DataFrame(index=df_fin["Time"].unique()).join(cobrancas).fillna(0).astype(int)
+
+            # Adiciona colunas Sim e Não a partir da aba Extras
+            mapa_sim = dict(zip(df_extras["Time"], df_extras["Sim"])) if not df_extras.empty else {}
+            mapa_nao = dict(zip(df_extras["Time"], df_extras["Nao"])) if not df_extras.empty else {}
+            disp["Sim"] = [bool(mapa_sim.get(t, False)) for t in disp.index]
+            disp["Não"] = [bool(mapa_nao.get(t, False)) for t in disp.index]
+
             disp = disp.join(matrix)
             disp.insert(0, "Status", disp["Cobranças"].apply(lambda x: "⚠️ >10" if x >= LIMITE_MAX_PAGAMENTOS else "Ativo"))
             
             # Tabela Congelada mantida
             disp.index.name = "Time"
             disp = disp.sort_index()
-            
+
+            # Controle de estado para exclusão mútua em tempo real entre Sim e Não
+            sig_atual = (
+                len(df_fin),
+                rodada_inicio,
+                rodada_fim,
+                tuple(disp.index.tolist()),
+                int(df_fin["Pago"].sum()) if "Pago" in df_fin.columns else 0,
+                tuple(disp["Sim"].tolist()),
+                tuple(disp["Não"].tolist()),
+            )
+            if 'editor_resumo_ver' not in st.session_state:
+                st.session_state['editor_resumo_ver'] = 0
+            if st.session_state.get('resumo_sig') != sig_atual or 'resumo_draft' not in st.session_state:
+                st.session_state['resumo_draft'] = disp.copy()
+                st.session_state['resumo_last_seen'] = disp[["Sim", "Não"]].copy()
+                st.session_state['resumo_sig'] = sig_atual
+
             cfg = {
                 "Status": st.column_config.TextColumn(width="small", disabled=True),
-                "Cobranças": st.column_config.NumberColumn(width="small", disabled=True)
+                "Cobranças": st.column_config.NumberColumn(width="small", disabled=True),
+                "Sim": st.column_config.CheckboxColumn("Sim", width="small", disabled=not st.session_state['admin_unlocked']),
+                "Não": st.column_config.CheckboxColumn("Não", width="small", disabled=not st.session_state['admin_unlocked']),
             }
             for c in todas_rodadas:
                 cfg[c] = st.column_config.CheckboxColumn(f"{c}", width="small", disabled=not st.session_state['admin_unlocked'])
             
-            edit = st.data_editor(disp, column_config=cfg, height=600, use_container_width=True, key="editor_resumo")
+            edit = st.data_editor(
+                st.session_state['resumo_draft'],
+                column_config=cfg,
+                height=600,
+                use_container_width=True,
+                key=f"editor_resumo_{st.session_state['editor_resumo_ver']}"
+            )
             
             if st.session_state['admin_unlocked']:
+                # Enforce mutual exclusion between "Sim" and "Não"
+                conflitos = edit[(edit["Sim"] == True) & (edit["Não"] == True)].index.tolist()
+                if conflitos:
+                    prev_sn = st.session_state.get('resumo_last_seen', disp[["Sim", "Não"]])
+                    edit_corrigido = edit.copy()
+                    for idx in conflitos:
+                        prev_sim = bool(prev_sn.at[idx, "Sim"]) if idx in prev_sn.index else False
+                        prev_nao = bool(prev_sn.at[idx, "Nao"]) if "Nao" in prev_sn.columns and idx in prev_sn.index else (bool(prev_sn.at[idx, "Não"]) if idx in prev_sn.index else False)
+                        if prev_sim and not prev_nao:
+                            edit_corrigido.at[idx, "Sim"] = False
+                            edit_corrigido.at[idx, "Não"] = True
+                        elif prev_nao and not prev_sim:
+                            edit_corrigido.at[idx, "Sim"] = True
+                            edit_corrigido.at[idx, "Não"] = False
+                        else:
+                            edit_corrigido.at[idx, "Sim"] = True
+                            edit_corrigido.at[idx, "Não"] = False
+                    st.session_state['resumo_draft'] = edit_corrigido.copy()
+                    st.session_state['resumo_last_seen'] = edit_corrigido[["Sim", "Não"]].copy()
+                    st.session_state['editor_resumo_ver'] += 1
+                    st.rerun()
+                else:
+                    st.session_state['resumo_last_seen'] = edit[["Sim", "Não"]].copy()
+
+                # Verifica alterações nas rodadas
                 m = edit.reset_index().melt(id_vars=["Time"], value_vars=todas_rodadas, var_name="Rodada", value_name="Nv").dropna(subset=["Nv"])
                 df_edit = df_fin.copy()
-                change = False
+                change_fin = False
                 if not m.empty:
                     for _, r in m.iterrows():
                         mask = (df_edit["Time"]==r["Time"]) & (df_edit["Rodada"]==int(r["Rodada"])) & (df_edit["Valor"]>0)
                         if mask.any():
                             idx = df_edit[mask].index[0]
                             if bool(df_edit.at[idx, "Pago"]) != bool(r["Nv"]):
-                                df_edit.at[idx, "Pago"] = bool(r["Nv"]); change = True
+                                df_edit.at[idx, "Pago"] = bool(r["Nv"])
+                                change_fin = True
+
+                # Verifica alterações nas colunas Sim / Não
+                change_extras = False
+                for t in edit.index:
+                    sim_atual = bool(edit.at[t, "Sim"])
+                    nao_atual = bool(edit.at[t, "Não"])
+                    if sim_atual != bool(disp.at[t, "Sim"]) or nao_atual != bool(disp.at[t, "Não"]):
+                        change_extras = True
+                        break
+
+                change = change_fin or change_extras
                 
                 if change:
                     st.warning("⚠️ Há alterações não salvas. Clique em **Salvar Alterações** para gravar no banco.")
                 
                 if st.button("💾 Salvar Alterações", type="primary", disabled=not change, use_container_width=True):
-                    salvar_dados(df_edit)
+                    if change_fin:
+                        salvar_dados(df_edit)
+                    if change_extras:
+                        df_extras_novo = pd.DataFrame({
+                            "Time": edit.index.astype(str),
+                            "Sim": edit["Sim"].astype(bool).values,
+                            "Nao": edit["Não"].astype(bool).values,
+                        })
+                        salvar_extras(df_extras_novo)
+                    st.session_state.pop('resumo_draft', None)
+                    st.session_state.pop('resumo_last_seen', None)
+                    st.session_state.pop('resumo_sig', None)
                     st.toast("✅ Atualizado!", icon="☁️")
                     time.sleep(1)
                     st.rerun()
@@ -368,7 +539,13 @@ with tab_resumo:
 with tab_pendencias:
     if valid_db:
         try:
-            pg = df_fin[(df_fin["Pago"] == True) & (df_fin["Valor"] > 0)]["Valor"].sum()
+            times_ativos = set(df_fin["Time"].unique())
+            qtd_extra_sim = 0
+            if not df_extras.empty:
+                qtd_extra_sim = int(df_extras[(df_extras["Time"].isin(times_ativos)) & (df_extras["Sim"] == True)].shape[0])
+            total_extra_recebido = qtd_extra_sim * float(valor_extra)
+
+            pg = df_fin[(df_fin["Pago"] == True) & (df_fin["Valor"] > 0)]["Valor"].sum() + total_extra_recebido
             ab = df_fin[(df_fin["Pago"] == False) & (df_fin["Valor"] > 0)]["Valor"].sum()
             max_rod = int(df_fin["Rodada"].max()) if not df_fin["Rodada"].empty else 0
 
@@ -431,10 +608,16 @@ with tab_admin:
     
     with st.expander("🚨 Zona de Perigo"):
         if st.button("⚠️ RESETAR BANCO DE DADOS", type="primary"):
-            if resetar_banco_dados(): st.success("Resetado!"); time.sleep(2); st.rerun()
+            if resetar_banco_dados():
+                st.session_state.pop('resumo_draft', None)
+                st.session_state.pop('resumo_last_seen', None)
+                st.session_state.pop('resumo_sig', None)
+                st.success("Resetado!")
+                time.sleep(2)
+                st.rerun()
 
     with st.expander("🗓️ Configurar Período de Rodadas"):
-        st.caption(f"Período salvo atualmente: rodada {rodada_inicio} até {rodada_fim} (intervalo inclusivo). Salvo na aba '{NOME_ABA_PERIODO}' (A2 e B2).")
+        st.caption(f"Período salvo atualmente: rodada {rodada_inicio} até {rodada_fim} (intervalo inclusivo, até a rodada {RODADA_MAXIMA}). Salvo na aba '{NOME_ABA_PERIODO}' (A2 e B2).")
         cp1, cp2 = st.columns(2)
         novo_inicio = cp1.number_input("Rodada de Início", min_value=1, max_value=RODADA_MAXIMA, value=rodada_inicio, step=1, key="periodo_inicio")
         novo_fim = cp2.number_input("Rodada de Fim", min_value=1, max_value=RODADA_MAXIMA, value=rodada_fim, step=1, key="periodo_fim")
@@ -442,7 +625,26 @@ with tab_admin:
             if int(novo_inicio) > int(novo_fim):
                 st.error("A rodada de início não pode ser maior que a rodada de fim.")
             elif salvar_periodo(int(novo_inicio), int(novo_fim)):
+                st.session_state.pop('resumo_draft', None)
+                st.session_state.pop('resumo_last_seen', None)
+                st.session_state.pop('resumo_sig', None)
                 st.toast("✅ Período atualizado!", icon="🗓️")
+                time.sleep(1)
+                st.rerun()
+
+    with st.expander("💵 Valor Extra"):
+        st.caption(f"Valor atual salvo: R$ {valor_extra:.2f}. Cada participante marcado como 'Sim' soma este valor ao saldo recebido (Pago). Salvo na aba '{NOME_ABA_CONFIG}' (célula B2).")
+        novo_valor_extra = st.number_input(
+            "Valor Extra (R$)",
+            min_value=0.0,
+            value=float(valor_extra),
+            step=1.0,
+            format="%.2f",
+            key="valor_extra_input"
+        )
+        if st.button("💾 Salvar Valor Extra"):
+            if salvar_valor_extra(novo_valor_extra):
+                st.toast("✅ Valor Extra atualizado!", icon="💵")
                 time.sleep(1)
                 st.rerun()
 
@@ -495,6 +697,9 @@ with tab_admin:
                      
                 new = pd.concat([df_limpo, pd.DataFrame(d+i+s)], ignore_index=True)
                 salvar_dados(new)
+                st.session_state.pop('resumo_draft', None)
+                st.session_state.pop('resumo_last_seen', None)
+                st.session_state.pop('resumo_sig', None)
                 st.toast("✅ Salvo!", icon="☁️")
                 time.sleep(2)
                 st.rerun()
