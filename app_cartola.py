@@ -416,25 +416,30 @@ with tab_resumo:
 
             cobrancas = df_fin[df_fin["Valor"] > 0]["Time"].value_counts().rename("Cobranças")
             disp = pd.DataFrame(index=df_fin["Time"].unique()).join(cobrancas).fillna(0).astype(int)
+            disp = disp.join(matrix)
 
-            # Adiciona colunas Sim e Não a partir da aba Extras
+            # Colunas Sim e Não posicionadas explicitamente no final (após todas as rodadas)
             mapa_sim = dict(zip(df_extras["Time"], df_extras["Sim"])) if not df_extras.empty else {}
             mapa_nao = dict(zip(df_extras["Time"], df_extras["Nao"])) if not df_extras.empty else {}
             disp["Sim"] = [bool(mapa_sim.get(t, False)) for t in disp.index]
             disp["Não"] = [bool(mapa_nao.get(t, False)) for t in disp.index]
 
-            disp = disp.join(matrix)
             disp.insert(0, "Status", disp["Cobranças"].apply(lambda x: "⚠️ >10" if x >= LIMITE_MAX_PAGAMENTOS else "Ativo"))
-            
+
+            # Garante a ordem exata das colunas: Status, Cobranças, Rodadas..., Sim, Não
+            ordem_colunas = ["Status", "Cobranças"] + todas_rodadas + ["Sim", "Não"]
+            disp = disp.reindex(columns=ordem_colunas)
+
             # Tabela Congelada mantida
             disp.index.name = "Time"
             disp = disp.sort_index()
 
-            # Controle de estado para exclusão mútua em tempo real entre Sim e Não
+            # Controle de estado inclui a ordem das colunas para atualizar imediatamente em hot-reload
             sig_atual = (
                 len(df_fin),
                 rodada_inicio,
                 rodada_fim,
+                tuple(disp.columns.tolist()),
                 tuple(disp.index.tolist()),
                 int(df_fin["Pago"].sum()) if "Pago" in df_fin.columns else 0,
                 tuple(disp["Sim"].tolist()),
@@ -446,15 +451,16 @@ with tab_resumo:
                 st.session_state['resumo_draft'] = disp.copy()
                 st.session_state['resumo_last_seen'] = disp[["Sim", "Não"]].copy()
                 st.session_state['resumo_sig'] = sig_atual
+                st.session_state['editor_resumo_ver'] += 1
 
             cfg = {
                 "Status": st.column_config.TextColumn(width="small", disabled=True),
                 "Cobranças": st.column_config.NumberColumn(width="small", disabled=True),
-                "Sim": st.column_config.CheckboxColumn("Sim", width="small", disabled=not st.session_state['admin_unlocked']),
-                "Não": st.column_config.CheckboxColumn("Não", width="small", disabled=not st.session_state['admin_unlocked']),
             }
             for c in todas_rodadas:
                 cfg[c] = st.column_config.CheckboxColumn(f"{c}", width="small", disabled=not st.session_state['admin_unlocked'])
+            cfg["Sim"] = st.column_config.CheckboxColumn("Sim", width="small", disabled=not st.session_state['admin_unlocked'])
+            cfg["Não"] = st.column_config.CheckboxColumn("Não", width="small", disabled=not st.session_state['admin_unlocked'])
             
             edit = st.data_editor(
                 st.session_state['resumo_draft'],
@@ -465,7 +471,7 @@ with tab_resumo:
             )
             
             if st.session_state['admin_unlocked']:
-                # Enforce mutual exclusion between "Sim" and "Não"
+                # Exclusão mútua entre "Sim" e "Não"
                 conflitos = edit[(edit["Sim"] == True) & (edit["Não"] == True)].index.tolist()
                 if conflitos:
                     prev_sn = st.session_state.get('resumo_last_seen', disp[["Sim", "Não"]])
