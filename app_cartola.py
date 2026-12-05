@@ -545,14 +545,30 @@ with tab_resumo:
 with tab_pendencias:
     if valid_db:
         try:
-            times_ativos = set(df_fin["Time"].unique())
-            qtd_extra_sim = 0
-            if not df_extras.empty:
-                qtd_extra_sim = int(df_extras[(df_extras["Time"].isin(times_ativos)) & (df_extras["Sim"] == True)].shape[0])
-            total_extra_recebido = qtd_extra_sim * float(valor_extra)
+            times_ativos = list(df_fin["Time"].unique())
+            mapa_sim_pend = dict(zip(df_extras["Time"], df_extras["Sim"])) if not df_extras.empty else {}
+            mapa_nao_pend = dict(zip(df_extras["Time"], df_extras["Nao"])) if not df_extras.empty else {}
+
+            val_extra = float(valor_extra)
+            total_extra_recebido = 0.0
+            total_extra_aberto = 0.0
+            times_extra_pendente = []
+
+            if val_extra > 0:
+                for t in times_ativos:
+                    is_sim = bool(mapa_sim_pend.get(t, False))
+                    is_nao = bool(mapa_nao_pend.get(t, False))
+                    if is_sim:
+                        # Sim registra o recebimento no caixa e baixa a pendência
+                        total_extra_recebido += val_extra
+                    elif not is_nao:
+                        # Sem marcação (nem Sim nem Não) acrescenta na pendência
+                        total_extra_aberto += val_extra
+                        times_extra_pendente.append(t)
+                    # Não marcado: não participa, isento de pendência e não entra no caixa
 
             pg = df_fin[(df_fin["Pago"] == True) & (df_fin["Valor"] > 0)]["Valor"].sum() + total_extra_recebido
-            ab = df_fin[(df_fin["Pago"] == False) & (df_fin["Valor"] > 0)]["Valor"].sum()
+            ab = df_fin[(df_fin["Pago"] == False) & (df_fin["Valor"] > 0)]["Valor"].sum() + total_extra_aberto
             max_rod = int(df_fin["Rodada"].max()) if not df_fin["Rodada"].empty else 0
 
             # NOVO PLACAR CUSTOMIZADO (Força a exibição lado a lado no Mobile)
@@ -575,10 +591,18 @@ with tab_pendencias:
             st.markdown(placar_html, unsafe_allow_html=True)
             
             df_devs = df_fin[(df_fin["Valor"] > 0) & (df_fin["Pago"] == False)].copy()
-            
-            if not df_devs.empty:
-                tabela_dev = df_devs.groupby("Time")["Valor"].sum().reset_index(name="Devendo")
-                tabela_dev = tabela_dev.sort_values("Devendo", ascending=False).reset_index(drop=True)
+            serie_dev = df_devs.groupby("Time")["Valor"].sum() if not df_devs.empty else pd.Series(dtype=float)
+
+            if val_extra > 0 and times_extra_pendente:
+                serie_extra_dev = pd.Series(val_extra, index=times_extra_pendente, dtype=float)
+                serie_dev = serie_dev.add(serie_extra_dev, fill_value=0.0)
+
+            serie_dev = serie_dev[serie_dev > 0]
+
+            if not serie_dev.empty:
+                tabela_dev = serie_dev.reset_index()
+                tabela_dev.columns = ["Time", "Devendo"]
+                tabela_dev = tabela_dev.sort_values(["Devendo", "Time"], ascending=[False, True]).reset_index(drop=True)
                 tabela_dev.index = tabela_dev.index + 1
                 
                 col_tab, col_vazio = st.columns([1, 2])
@@ -639,7 +663,7 @@ with tab_admin:
                 st.rerun()
 
     with st.expander("💵 Valor Extra"):
-        st.caption(f"Valor atual salvo: R$ {valor_extra:.2f}. Cada participante marcado como 'Sim' soma este valor ao saldo recebido (Pago). Salvo na aba '{NOME_ABA_CONFIG}' (célula B2).")
+        st.caption(f"Valor atual salvo: R$ {valor_extra:.2f}. Quando maior que zero: sem marcação soma em Aberto/Pendências; 'Sim' baixa a pendência e soma em Pago; 'Não' isenta o participante. Salvo na aba '{NOME_ABA_CONFIG}' (célula B2).")
         novo_valor_extra = st.number_input(
             "Valor Extra (R$)",
             min_value=0.0,
