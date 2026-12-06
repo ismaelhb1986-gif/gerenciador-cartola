@@ -107,11 +107,13 @@ def conectar_planilha_extras():
         planilha = client.open(NOME_PLANILHA_GOOGLE)
         try:
             return planilha.worksheet(NOME_ABA_EXTRAS)
-        except Exception:
-            ws = planilha.add_worksheet(title=NOME_ABA_EXTRAS, rows=200, cols=5)
+        except gspread.exceptions.WorksheetNotFound:
+            ws = planilha.add_worksheet(title=NOME_ABA_EXTRAS, rows=200, cols=len(COLUNAS_EXTRAS))
             ws.append_row(COLUNAS_EXTRAS)
             return ws
-    except: return None
+    except Exception as e:
+        st.error(f"Erro ao conectar na aba {NOME_ABA_EXTRAS}: {e}")
+        return None
 
 @st.cache_data(ttl=300, show_spinner=False)
 def carregar_periodo():
@@ -173,34 +175,45 @@ def _parse_bool(val):
 
 @st.cache_data(ttl=300, show_spinner=False)
 def carregar_extras():
-    """Le as marcacoes Sim/Nao por time na aba Extras."""
+    """Le as marcacoes Sim/Nao por time na aba Extras usando get_all_values (imune a colunas extras vazias)."""
     ws = conectar_planilha_extras()
     if not ws:
         return pd.DataFrame(columns=COLUNAS_EXTRAS)
     try:
-        data = ws.get_all_records()
-        if not data:
+        rows = ws.get_all_values()
+        if not rows or len(rows) < 2:
             return pd.DataFrame(columns=COLUNAS_EXTRAS)
-        df = pd.DataFrame(data)
-        df.columns = [str(c).strip() for c in df.columns]
-        if "Não" in df.columns and "Nao" not in df.columns:
-            df.rename(columns={"Não": "Nao"}, inplace=True)
-        for col in COLUNAS_EXTRAS:
-            if col not in df.columns:
-                df[col] = False if col in ("Sim", "Nao") else ""
-        df = df[df["Time"].astype(str).str.strip() != ""]
-        df["Time"] = df["Time"].astype(str).str.strip()
-        df["Sim"] = df["Sim"].apply(_parse_bool)
-        df["Nao"] = df["Nao"].apply(_parse_bool)
-        # Garante exclusao mutua caso haja inconsistencia na planilha
-        df.loc[df["Sim"] & df["Nao"], "Nao"] = False
-        return df[COLUNAS_EXTRAS].drop_duplicates(subset=["Time"], keep="last").reset_index(drop=True)
-    except Exception:
+
+        headers = [str(h).strip() for h in rows[0]]
+        idx_time = next((i for i, h in enumerate(headers) if h.lower() == "time"), 0)
+        idx_sim = next((i for i, h in enumerate(headers) if h.lower() == "sim"), 1)
+        idx_nao = next((i for i, h in enumerate(headers) if h.lower() in ("nao", "não")), 2)
+
+        registros = []
+        for row in rows[1:]:
+            time_val = str(row[idx_time]).strip() if idx_time < len(row) else ""
+            if not time_val or time_val.lower() == "time":
+                continue
+            sim_val = _parse_bool(row[idx_sim]) if idx_sim < len(row) else False
+            nao_val = _parse_bool(row[idx_nao]) if idx_nao < len(row) else False
+            if sim_val and nao_val:
+                nao_val = False
+            registros.append({"Time": time_val, "Sim": sim_val, "Nao": nao_val})
+
+        if not registros:
+            return pd.DataFrame(columns=COLUNAS_EXTRAS)
+
+        df = pd.DataFrame(registros, columns=COLUNAS_EXTRAS)
+        return df.drop_duplicates(subset=["Time"], keep="last").reset_index(drop=True)
+    except Exception as e:
+        st.error(f"Erro ao ler aba {NOME_ABA_EXTRAS}: {e}")
         return pd.DataFrame(columns=COLUNAS_EXTRAS)
 
 def salvar_extras(df_extras):
     ws = conectar_planilha_extras()
-    if ws:
+    if not ws:
+        return False
+    try:
         df_save = df_extras.reindex(columns=COLUNAS_EXTRAS).copy()
         df_save["Time"] = df_save["Time"].astype(str).str.strip()
         df_save["Sim"] = df_save["Sim"].apply(lambda x: "TRUE" if bool(x) else "FALSE")
@@ -210,7 +223,9 @@ def salvar_extras(df_extras):
         ws.update([df_save.columns.values.tolist()] + df_save.values.tolist())
         carregar_extras.clear()
         return True
-    return False
+    except Exception as e:
+        st.error(f"Erro ao salvar na aba {NOME_ABA_EXTRAS}: {e}")
+        return False
 
 def resetar_banco_dados():
     sheet = conectar_gsheets()
@@ -419,10 +434,10 @@ with tab_resumo:
             disp = disp.join(matrix)
 
             # Colunas Sim e Não posicionadas explicitamente no final (após todas as rodadas)
-            mapa_sim = dict(zip(df_extras["Time"], df_extras["Sim"])) if not df_extras.empty else {}
-            mapa_nao = dict(zip(df_extras["Time"], df_extras["Nao"])) if not df_extras.empty else {}
-            disp["Sim"] = [bool(mapa_sim.get(t, False)) for t in disp.index]
-            disp["Não"] = [bool(mapa_nao.get(t, False)) for t in disp.index]
+            mapa_sim = dict(zip(df_extras["Time"].astype(str).str.strip(), df_extras["Sim"])) if not df_extras.empty else {}
+            mapa_nao = dict(zip(df_extras["Time"].astype(str).str.strip(), df_extras["Nao"])) if not df_extras.empty else {}
+            disp["Sim"] = [bool(mapa_sim.get(str(t).strip(), False)) for t in disp.index]
+            disp["Não"] = [bool(mapa_nao.get(str(t).strip(), False)) for t in disp.index]
 
             disp.insert(0, "Status", disp["Cobranças"].apply(lambda x: "⚠️ >10" if x >= LIMITE_MAX_PAGAMENTOS else "Ativo"))
 
@@ -523,21 +538,23 @@ with tab_resumo:
                     st.warning("⚠️ Há alterações não salvas. Clique em **Salvar Alterações** para gravar no banco.")
                 
                 if st.button("💾 Salvar Alterações", type="primary", disabled=not change, use_container_width=True):
+                    ok_extras = True
                     if change_fin:
                         salvar_dados(df_edit)
                     if change_extras:
                         df_extras_novo = pd.DataFrame({
-                            "Time": edit.index.astype(str),
+                            "Time": edit.index.astype(str).str.strip(),
                             "Sim": edit["Sim"].astype(bool).values,
                             "Nao": edit["Não"].astype(bool).values,
                         })
-                        salvar_extras(df_extras_novo)
-                    st.session_state.pop('resumo_draft', None)
-                    st.session_state.pop('resumo_last_seen', None)
-                    st.session_state.pop('resumo_sig', None)
-                    st.toast("✅ Atualizado!", icon="☁️")
-                    time.sleep(1)
-                    st.rerun()
+                        ok_extras = salvar_extras(df_extras_novo)
+                    if ok_extras:
+                        st.session_state.pop('resumo_draft', None)
+                        st.session_state.pop('resumo_last_seen', None)
+                        st.session_state.pop('resumo_sig', None)
+                        st.toast("✅ Atualizado!", icon="☁️")
+                        time.sleep(1)
+                        st.rerun()
         except Exception as e: st.error(f"Erro Visualização Resumo: {e}")
     else: st.info("Banco de dados vazio. Aguardando lançamentos do Admin.")
 
@@ -546,8 +563,8 @@ with tab_pendencias:
     if valid_db:
         try:
             times_ativos = list(df_fin["Time"].unique())
-            mapa_sim_pend = dict(zip(df_extras["Time"], df_extras["Sim"])) if not df_extras.empty else {}
-            mapa_nao_pend = dict(zip(df_extras["Time"], df_extras["Nao"])) if not df_extras.empty else {}
+            mapa_sim_pend = dict(zip(df_extras["Time"].astype(str).str.strip(), df_extras["Sim"])) if not df_extras.empty else {}
+            mapa_nao_pend = dict(zip(df_extras["Time"].astype(str).str.strip(), df_extras["Nao"])) if not df_extras.empty else {}
 
             val_extra = float(valor_extra)
             total_extra_recebido = 0.0
@@ -556,8 +573,9 @@ with tab_pendencias:
 
             if val_extra > 0:
                 for t in times_ativos:
-                    is_sim = bool(mapa_sim_pend.get(t, False))
-                    is_nao = bool(mapa_nao_pend.get(t, False))
+                    t_key = str(t).strip()
+                    is_sim = bool(mapa_sim_pend.get(t_key, False))
+                    is_nao = bool(mapa_nao_pend.get(t_key, False))
                     if is_sim:
                         # Sim registra o recebimento no caixa e baixa a pendência
                         total_extra_recebido += val_extra
