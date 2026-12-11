@@ -2,14 +2,14 @@ name: Keep App Awake
 
 on:
   schedule:
-    - cron: "23 */2 * * *"
+    - cron: "47 */2 * * *"
   workflow_dispatch:
 
 jobs:
   keep-awake:
     runs-on: ubuntu-latest
     env:
-      APP_URL: "https://SEU-APP.streamlit.app"
+      APP_URL: "https://SEU-SEGUNDO-APP.streamlit.app"
     steps:
       - uses: actions/setup-python@v5
         with:
