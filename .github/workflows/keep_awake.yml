@@ -9,7 +9,7 @@ jobs:
   keep-awake:
     runs-on: ubuntu-latest
     env:
-      APP_URL: "https://SEU-SEGUNDO-APP.streamlit.app"
+      APP_URL: "https://gerenciador-cartola-a52dtvj5elxzxssy2kjqhq.streamlit.app/"
     steps:
       - uses: actions/setup-python@v5
         with:
