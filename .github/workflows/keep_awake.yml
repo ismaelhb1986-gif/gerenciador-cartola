@@ -2,23 +2,48 @@ name: Keep App Awake
 
 on:
   schedule:
-    - cron: "0 */2 * * *"
+    - cron: "23 */2 * * *"
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   keep-awake:
     runs-on: ubuntu-latest
+    env:
+      APP_URL: "https://SEU-APP.streamlit.app"
     steps:
-      - uses: actions/checkout@v4
-      
-      - name: Ping Real e Push
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar Playwright
         run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-          date +%s > .keepalive
-          git add .keepalive
-          git commit -m "chore: ping automatico para evitar hibernacao"
-          git push
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Acessar e acordar app
+        run: |
+          python - << 'EOF'
+          import os
+          from playwright.sync_api import sync_playwright
+
+          url = os.environ["APP_URL"]
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              page = browser.new_page()
+              page.goto(url, wait_until="domcontentloaded", timeout=60000)
+              page.wait_for_timeout(10000)
+
+              wake_btn = page.get_by_role("button", name="Yes, get this app back up!")
+              if wake_btn.count() > 0 and wake_btn.first.is_visible():
+                  print("App hibernando. Clicando para reativar...")
+                  wake_btn.first.click()
+                  wake_btn.first.wait_for(state="hidden", timeout=120000)
+                  page.wait_for_timeout(15000)
+                  print("App reativado.")
+              else:
+                  page.wait_for_timeout(15000)
+                  print("App ativo; sessão aberta para renovar o timer.")
+
+              browser.close()
+          EOF
